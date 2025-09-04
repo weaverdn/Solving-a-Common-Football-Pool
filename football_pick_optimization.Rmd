@@ -1,0 +1,516 @@
+---
+title: "Solving Jenaya's Football Pool"
+subtitle: "Weekly Picks with Combinatorial Optimization"
+author: "David Weaver"
+date: "2025"
+output: pdf_document
+toc: TRUE
+---
+
+```{r setup, include=FALSE}
+library(openxlsx)
+library(tidyverse)
+library(knitr)
+library(reticulate)
+
+week <- 1
+```
+
+\pagebreak 
+
+## 1. Introduction 
+
+My partner's law firm is having an NFL pool, and she asked me for help. As both an NFL fan and an economist, I was excited to help her with her picks. The rules of the pool suggested that there was an optimal way to pick each week if you assume that weekly betting odds are "close enough" to the actual probability a team wins. In fact, this pool had a single-optimal solution each week. After solving it, I decided to share the problem and solution for interest.
+
+## 2. Setup
+
+You are participating in an NFL pool with your friends. There are $32$ teams, and a maximum of $16$ possible games per week; however, some weeks can have fewer due to bye-weeks. 
+
+On Tuesday, you are given a schedule with every game, listing who the underdog is and the betting line for the game.
+
+**Scoring:**
+
+1. Every week, you must pick a winner for each game before the first game of the week.
+2. You enter the winner (denoted by 3 digit team code) into any "slot" in the table below:
+
+| Slot | Pick   |
+|------|--------|
+| 1    | **CLE**  |
+| 2    | **JAX**  |
+| ...  | ...    |
+| 16   | **PHI**  |
+
+3. If your winner is correct, you earn points equal to the slot number.
+4. If you chose the "underdog" (as noted in the schedule distributed on Tuesday), your pick is worth double (ex. choosing the favourite at slot $10$ earns $10$ points, but choosing the underdog earns $20$. In the case of a split line, both teams are treated as favourites (no underdog).
+
+When there are bye-weeks, the lowest slots are removed (starting with 1) until there is an equal number of matches and slots. For instance, in a 14 game week, slots 1 and 2 are removed.
+
+**Winning:** 
+
+The winner of the pool is the individual who scores the most cumulative points over the course of the season.
+
+\pagebreak
+
+## 3. Formalizing the Game:
+
+It is clear that there are more combinations to this game than we can feasibly consider. There are:
+
+- $2^{16}$ possible ways to choose the winners of each week.
+- $16! = 16\times15\times...\times1$ possible ways to match the winners with a slot.
+
+Therefore, there are $2^{16} \times 16! = 1.37\times10^{18}$ ($1.37$ quintillion!) ways to play the game!
+
+However, we can set up this calculation as an optimization problem to avoid having to brute-force-guess-and-check over a quintillion options.
+
+To set up the game, we need to formally define some variables. We define the following:
+
+### 3.1 Initial Variables:
+
+- $G=\{1,2,...N\}$ is the set of games, with games indexed by $i\in G$. Here, $N$ is the number of games that week.
+- $T_{i}=\{T_{i,1}, T_{i,2}\}$ is the set of teams in game $i$. Let $T_{i,j}$ denotes a specific team in game $i$, where $j\in\{1,2\}$.  
+- Each team $T_{i,j}$ has a win probability $p_{i,j}\in[0,1]$.
+- $S=\{16-N+1,16-N+2,16-N+3,...16\}$ is the set of slots, indexed by $s\in S$. In a $16$ game week, there are $16$ slots. In a week with $14$ games, there are $14$ slots, with the lowest slot being $3$.
+- Each slot corresponds with a point. If the winner is correctly identified in slot $s$ an underdog earns $2s$ points and a favourite earns $s$ points. If the winner is not correctly identified in slot $s$, no points are awarded.
+- Let $f_{i,j}=\{1,0\}$ be a binary indicator if team $j$ is the favourite in game $i$. Formally:
+\[
+f_{i,j} = 
+\begin{cases} 1 & \text{if } p_{i,j} \geq p_{i,3-j} \\
+0 & \text{if } p_{i,j} < p_{i,3-j} 
+\end{cases} 
+\]
+- In practice, the underdog is set in the schedule, so it is determined earlier. If you use probabilities that are not the ones used when the original schedule is created, you can run into a circumstance where the underdog might not have the lower probability of winning. In this case, we define it as $f_{i,j} \in \{0,1\} \text{ as per the schedule}$. 
+
+### 3.2 Decision Variables:
+
+The variables that we are trying to pick are (1) the winners of each game, and (2) the slot to match each game winner with. Formally, we can express the choice variables as: 
+
+- $x_{i,j} \in \{0,1\}$ is a binary indicator of whether you chose team $j\in\{1,2\}$ in game $i$.
+- $m_{i,s} \in \{0,1\}$ denotes whether the chosen team in game $i$ has been matched to slot $s$.
+
+
+### 3.3 Objective Function:
+
+We are trying to optimize the expected value of points-earned every week. We do this by choosing our decision variables.
+
+The expected value of assigning team $j$ from game $i$ to slot $s$ is equal to the probability that team wins, times the points earned ($s$ points if $j$ is the favourite, $2s$ if they're the underdog). Formally, expected value is: 
+$$EV_{i,s,j} = p_{i,j} \times [f_{i,j} \times s + (1-f_{i,j})\times 2s]$$
+Simplifying, we get:
+$$EV_{i,s,j} = p_{i,j} \times s \times [2 - f_{i,j}]$$
+
+But we aren't just optimizing one instance. We are optimizing across all possible combinations of winner, game and slot. This is represented as:
+
+$$\text{max} \big( \sum_{j=1}^{2} \sum_{i~\in~G} \sum_{s~\in~S} x_{i,j} \times m_{i,s} \times  p_{i,j} \times s \times [2 - f_{i,j}] \big)$$
+
+We are maximizing this objective function by choosing our choice variables $x_{i,j}$ and $m_{i,s}$ $\forall i,j,s$. Note that even in the most complex case where $|G|=16$ and $|S|=16$, we are only optimizing over 512 expected value terms $G \times S \times 2 = 512$.
+
+### 3.4 Constraint Functions:
+
+The constraints to this problem are:
+
+- Only one team per game wins: 
+
+$$x_{i,1}+x_{i,2} = 1~~~\forall i \in G$$
+
+- All games $i$ are only matched with one slot:
+ 
+$$\sum_{s\in S} m_{i,s}=1~~~\forall i \in G$$
+ 
+ - All slots $s$ are filled by only one game: 
+ 
+ $$\sum_{i\in G} m_{i,s}=1~~~\forall s \in S$$
+ 
+ - Choice variables $m_{i,s} \text{ and } x_{i,j}$ are binary:
+ 
+$$x_{i,j} \in \{0,1\} \text{ and } m_{i,s} \in \{0,1\}$$
+
+### 3.5 Narrowing the Problem with Dominant Winners in Games
+
+Even though we've paired the problem down, we're still optimizing over a very large set of choice variables. We have $288$ choice variables: $m_{i,s}~(256) \text{ and } x_{i,j}~(32)$.
+
+One way to reduce the number of choice variables from is to begin by eliminating any "strictly dominated" choices from the choice set, i.e. a choice that is always sub-optimal. For every game, there is a strictly dominant team that you should pick for all slots. The proof is as follows: 
+
+Recall that the expected value of choosing team $i$ in game $j$ for slot $s$ equals:
+
+$$EV_{i,s,j} = s \times p_{i,j} \times [2 - f_{i,j}]$$
+Let $w_{i,j} = p_{i,j} \times [2 - f_{i,j}]$ represent the scaling factor for each team $i$ in game $j$ that is applied to the score associated with the slot $s$. This weight is not a function of $s$: no matter what $s$ you choose, the $w_{i,j}$ is always the same.
+
+Since the weights are not a function of $s$, we can say that if: $w_{i,j} > w_{i,3-j} \text{ for some } s\in S$, then $w_{i,j} > w_{i,3-j}~ \forall s\in S$.
+
+Extending this, we know $EV_{i,s,j} = s \times w_{i_j}$, so for all slots $s\in S$, if the weight term for one team is greater or equal to the weight term of the other ($w_{i,j} \geq w_{i,3-j}$), the expected value will follow ($EV_{i,s,j} \geq EV_{i,s,3-j}$).
+
+By this logic, we can solve for $x_{i,j}$ before optimizing function by trivially comparing weights. We denote the solved choices for  $x_{i,j}$ as follows:
+
+\[
+x^{*}_{i,j} =
+\begin{cases}
+1 & \text{if } w_{i,j} > w_{i,3-j}, \\[6pt]
+1 & \text{if } w_{i,j} = w_{i,3-j} \text{ and } f_{i,j} = 1, \\[6pt]
+0 & \text{if } w_{i,j} = w_{i,3-j} \text{ and } f_{i,j} = 0, \\[6pt]
+0 & \text{if } w_{i,j} < w_{i,3-j}.
+\end{cases} \quad \forall j\in\{1,2\}, ~i \in G
+\]
+
+Essentially, choose the team $j$ in match $i$ that has the larger weight term. If the weight terms are identical, default to picking whichever team is the favourite. If both teams are the "favourite" for the week, pick either one.
+
+The objective function can now be written as:
+$$
+\sum_{j=1}^{2} \sum_{i \in G} \sum_{s \in S} x^{*}_{i,j} \times m_{i,s} \times s \times p_{i,j} \times [2 - f_{i,j}] 
+$$
+And simplifying further, 
+
+$$
+\sum_{j=1}^{2} \sum_{i \in G} \sum_{s \in S} x^{*}_{i,j} \times m_{i,s} \times s \times w_{i,j}
+$$
+
+An additional simplification can be made by formally defining the chosen winner's weight. Let the weight of the optimally chosen winning team $j$ in game $i$ ($x^{*}_{i,j}$) be defined as $w_{i,j^{*}_{i}}$, where $j^{*}_{i}$ represents the specific team chosen for game $i$, as per the choice in ($x^{*}_{i,j}$).
+
+We can simplify the ugly notation and let $W_i := w_{i,j^{*}_{i}}$. We can drop the $j^{*}_{i}$ subscript because it is fixed. $W_i$ is simply the weight of the optimally chosen winner in game $i$.
+
+Rewriting the objective function again we can simplify:
+
+$$
+ \sum_{i \in G} \sum_{s \in S} m_{i,s} \times s \times \sum_{j=1}^{2} x^{*}_{i,j} \times w_{i,j}
+$$
+
+where 
+$$
+\sum_{j=1}^{2} x^{*}_{i,j} \times w_{i,j} = w_{i,j^{*}_{i}} = W_i
+$$
+
+Therefore, the objective function can be expressed in terms of weights, therefore reducing computation to $N^{2}$ expected value terms and the only choice variables are $m_{i,s}$ (slot assignments):
+
+$$
+ \sum_{i \in G} \sum_{s \in S} m_{i,s} \times s \times W_{i}
+$$
+
+### 3.6 Final Statement of the Problem
+
+**Choose**
+$$
+\quad m_{i,s} \in \{0,1\} \quad \text{for all } i \in G,~s \in S
+$$
+**to**
+$$
+\textbf{max} \sum_{i \in G} \sum_{s \in S} m_{i,s} \times s \times W_{i}
+$$
+**subject to**
+
+$$
+\sum_{s \in S} m_{i,s} = 1 \quad \forall i \in G \quad (\text{each game goes in only one slot})
+$$
+
+$$
+\sum_{i \in G} m_{i,s} = 1 \quad \forall s \in S \quad (\text{each slot accepts only one game})
+$$
+$$
+m_{i,s} \in \{0,1\} \quad \forall i \in G,~s \in S \quad (\text{choice variable is binary})
+$$
+
+\pagebreak
+
+## 4 Data
+
+There are two tables we need to use to make our picks:
+
+### 4.1 Weekly Schedule
+
+This is the schedule distributed by the organizer of the league, mentioned in section 2. This schedule determines **which teams are underdogs for scoring purposes**. It is possible for the underdog to flip on Wednesday or Thursday, meaning we might be able to take advantage of the betting favourite being classified as an underdog in the game.
+
+This schedule is sent via spreadsheet every week to all participants. It looks like this:
+
+```{r Weekly Game Schedule and Underdogs}
+
+# Pull weekly schedule from spreadsheet. Week is defined in code setup.
+schedule_path <- paste0(getwd(),"/weekly_schedule.xlsx")
+schedule <- as_tibble(read.xlsx(schedule_path, sheet=paste0("week",week)))
+
+# Display table: 
+knitr::kable(schedule)
+```
+
+### 4.2 Get updated odds.
+
+It's not that I don't trust the odds we've been provided. It's just that... I think we can do better. Namely, we can choose the odds closer to the game day since the emailed schedule only comes out on Tuesday. 
+
+I've downloaded the odds from Fanduel and saved them in a sheet in the same excel file as the schedule. The odds copy over in a weird but replicable format. I do some data cleaning to isolate the odds per team. Look at are moneyline, which are easier to interpret.
+
+```{r Pull Fanduel Odds}
+
+# Pull weekly schedule from spreadsheet. Week is defined in code setup.
+odds <- as_tibble(read.xlsx(schedule_path, sheet=paste0("odds",week)), 
+                  colNames=FALSE)
+
+oddstable <- odds[[1]] %>% 
+  as.character() %>%
+  discard(~ .x %in% c("", "NFL Week 1 Odds", "NFL", "Spread", "Money", "Total",
+                      "Stats", "More wagers")) %>%
+  split(ceiling(seq_along(.) / 9)) %>%
+  map_dfr(~ tibble(
+    away_team = .x[1],
+    home_team = .x[2],
+    away_money = .x[4],
+    home_money = .x[7],
+    date_time = .x[9]
+  )) %>%
+  mutate(away_team = case_when(away_team == "NY Giants" ~ "NYG",
+                               away_team == "NY Jets" ~ "NYJ",
+                               away_team == "LA Rams" ~ "LAR",
+                               away_team == "LA Chargers" ~ "LAC",
+                               TRUE ~ away_team),
+         home_team = case_when(home_team == "NY Giants" ~ "NYG",
+                               home_team == "NY Jets" ~ "NYJ",
+                               home_team == "LA Rams" ~ "LAR",
+                               home_team == "LA Chargers" ~ "LAC",
+                               TRUE ~ home_team)) %>%
+  mutate(away_team = sub(" .*","",away_team),
+         home_team = sub(" .*","",home_team))
+      
+knitr::kable(oddstable)
+```
+
+\pagebreak 
+
+## 5 Probabilities:
+
+Using the most recent FanDuel MoneyLine for each game, we calculate the "odds of winning" for each team.
+
+### 5.1 Converting Moneyline to Win Probability:
+
+To illustrate moneyline, let's use DAL ($+340$) and PHI ($-430$) week 1 odds. The moneyline is interpreted as follows:
+
+- If moneyline is negative (ex. $-430$), you must bet $\$430$ to win $\$100$ profit.
+- If moneyline is positive (ex. $+340$), you earn $\$340$ profit on a $\$100$ bet.
+
+The implicit probability the team wins is calculated based on the assumption that the bookkeeper is offering you fair odds (we will revisit this in a moment). If they are offering you fair odds, then the expected payoff from taking the bet is 0. 
+
+Let $p$ be the probability of winning a bet. the expected earnings of the bet, if the moneyline is a fair gamble, is equal to zero. It can equivalently be described as the probability such that the expected income after the bet is equal to your initial wager, so you are no better or worse off (on average) taking the gamble. Using the second definition, we can represent this formally:
+
+$$EV = p*(\text{Profit + Wager}) + (1-p)*(0) = \text{Wager}$$
+Rearranging the equation, we get:
+$$p = \frac{\text{Wager}}{\text{Profit + Wager}}$$
+
+
+### 5.2 Are Bookies Giving us a Fair Bet?
+
+For the DAL vs PHI game in the example, let $p$ be the implied odds of DAL (+340) winning and $q$ be the implied odds of PHI (-430) winning.
+
+$$p = \frac{100}{340+100}=22.7\%$$
+$$q = \frac{430}{100+430}=81.1\%$$
+Now something should be peculiar here. If it were fair, the odds should sum to 100%, but $81.1\%$ + $22.7\%$ = $103.8\%$... so what gives? It's evidence that Fanduel is not giving us a fair bet. The additional 3.8% are used to give FanDuel expected profit for every gamble, meaning they aren't giving you fair odds. The bet they're actually charging is $103.8$ to get $100$ back.
+
+So how should we account for this? There's no perfect way to do this, but the simple method I use is to normalize probabilities to uncover the "true" win probabilities.
+
+$$p^* = \frac{p}{p+q} = 22.7/103.8 = 21.9\%$$
+$$q^* = \frac{q}{p+q} = 81.1/103.8 = 78.1\%$$
+
+Now, $p^* + q^* = 100\%$. These are the probabilities that we will use for the optimization procedure.
+
+### 5.3 Calculating True Probabilities from Data:
+
+Now is time to calculate the true probabilities for each game, using the FanDuel data we imported.
+
+```{r Calculate True Probabilities for Weekly Matchups}
+
+probtable <- oddstable %>%
+  select(-date_time) %>%
+  mutate(a_line = as.double(away_money),
+         h_line = as.double(home_money)) %>%
+  mutate(a_prob = ifelse(a_line < 0, (abs(a_line)/(100+abs(a_line))),
+                            ifelse(a_line >= 0, (100/(abs(a_line)+100)),NA)),
+         h_prob = ifelse(h_line < 0, (abs(h_line)/(100+abs(h_line))),
+                            ifelse(h_line > 0, (100/(abs(h_line)+100)),NA))
+         ) %>%
+  mutate(bookie_margin = h_prob+a_prob) %>%
+  mutate(a_tprob = a_prob/(bookie_margin),
+         h_tprob = h_prob/(bookie_margin)
+  ) %>%
+  select(away = away_team, home = home_team,
+         a_line, h_line, bookie_margin, a_tprob, h_tprob)
+         
+knitr::kable(probtable %>%
+               mutate(bookie_margin = scales::percent(round(bookie_margin,4)),
+                      a_tprob = scales::percent(round(a_tprob,4)),
+                      h_tprob = scales::percent(round(h_tprob,4))))  
+
+```
+
+### 5.4 Finding the Underdog
+
+One trick that we can take advantage of is that the "underdog" is determined from the schedule on Tuesday, rather than the live odds before the game. In some close games, the "favourite" and "underdog" might actually switch, maybe on the announcement of an injury or new information like favourable weather. In this case, we can run into a rare (but profitable for us!) circumstance that the FanDuel "true probability" of the schedule "underdog" winning is greater than 50%. 
+
+To keep using the Schedule underdogs, we need to link the schedule data and the fanduel win probabilities. I do that in the operations below:
+
+```{r Match Schedule Underdog with True Probabilities}
+
+# Check if there are any issues joining the two rows:
+if(nrow(anti_join(probtable,schedule %>%
+              select(Team.1, Team.2, Underdog),
+             by=c("away" = "Team.1", "home" = "Team.2")))==0) {
+  
+joinframe <- probtable %>%
+  mutate(game = seq(1,nrow({.}))) %>%
+  full_join(schedule %>%
+              select(Team.1, Team.2, underdog = Underdog),
+            by=c("away" = "Team.1", "home" = "Team.2")) %>%
+  select(game, away, home, underdog, a_tprob, h_tprob)
+  
+} else {
+  errorCondition("YOUR SCHEDULE AND FANDUEL TABLES HAVE DIFFERENT NAMING CONVENTIONS")
+
+}
+
+knitr::kable(joinframe %>%
+               mutate(a_tprob = scales::percent(round(a_tprob,4)),
+                      h_tprob = scales::percent(round(h_tprob,4)))
+             )
+```
+ \pagebreak 
+ 
+## 6 Computing the Optimal Picks
+
+In this section we actually run the code necessary to choose the optimal weekly picks.
+
+### 6.1 Variable Setup
+
+In the code below, we take our data table from section 5 and calculate the variables from section 3: $f_{i,j}$, $w_{i,j}$, $x^{*}_{i,j}$ and $W_i$.
+
+Here, rather than $j \in \{1,2\}$, I use $j \in \{\text{home, away}\}$ to be more clear.
+
+```{r Build Variables in Table}
+compframe <- joinframe %>%
+  # Step 1: Solve for our f_{i,j} (favourite indicator) variables:
+  mutate(f_away = ifelse(away != underdog | is.na(underdog), 1, 0),
+         f_home = ifelse(home != underdog | is.na(underdog), 1, 0),) %>%
+  # Step 2: Solve for weights w_{i,j} = p_{i,j} * (2-f_{i,j})
+  mutate(w_away = a_tprob * (2 - f_away),
+         w_home = h_tprob * (2 - f_home)) %>%
+  # Step 3: Solve for the dominant team indicator in each match x^{star}
+  rowwise() %>%
+  mutate(x_star_away = case_when(w_away > w_home ~ 1,
+                                  w_away == w_home & f_away == 1 ~ 1,
+                                  w_away == w_home & f_away == 0 ~ 0,
+                                  w_away < w_home ~ 0),
+         x_star_home = 1 - x_star_away) %>%
+  # Step 4: Solve for optimal Weight for each game (W_{i})
+  mutate(W_i = x_star_away*w_away+x_star_home*w_home)
+```
+
+The next step requires saving variables as vectors to then feed into the optimization procedure.
+```{r Convert Variables to Vectors}
+# Variables:
+G <- seq(1,nrow(compframe)) # Set of games
+N <- nrow(compframe) # Number of games this week
+S <- seq(16-N+1,16) # Set of slots
+W_i <- compframe$W_i # Weight of chosen winner for each game i
+
+# Initialize variables to work in Python
+G_py <- r_to_py(G)
+N_py <- r_to_py(N)
+S_py <- r_to_py(S)
+Wi_py <- r_to_py(W_i)
+
+```
+
+### 6.2 Define Functions
+
+Below we define the constraint and objective functions. I use python because I'm more familiar with it for optimization. Note that it is a discrete optimization where one of the constraints is that the choice variables are binary. This means continuous methods in Scipy.Optimize won't work. Instead, I use a package called `PuLP` which specializes in mixed-integer linear programming problems. 
+
+```{python Define Functions}
+import numpy as np
+import pulp
+import pandas as pd
+
+# Pass our vectors from R into Python 
+G = r.G_py # Set of games
+N = r.N_py # Number of games this week
+S = r.S_py # Set of slots
+W = r.Wi_py # Weight of chosen winner for each game i
+
+# Initialize the MILP Problem:
+prob = pulp.LpProblem("Slot_Pick_Optimizer", pulp.LpMaximize)
+
+# Define binary decision variables m_{i,s} = 1 if game i is assigned to slot s
+m = pulp.LpVariable.dicts(
+  "m", ((i,s) for i in G for s in S), # define vars m_{i,j} for all i and j
+  cat="Binary") # Constraint #3 (restrict variable to binary (0,1))
+
+# Objective function: sum expected points for each match of i and s
+# (note we index W with  i-1 because Python lists are 0-indexed).
+# m is indexed with i,s because it's a LpVariable object (works differently).
+prob += pulp.lpSum([m[i,s] * s * W[i-1] for i in G for s in S]), "Total Expected Points"
+
+# Constraint 1: Each game is assigned to exactly one slot
+for i in G:
+    prob += pulp.lpSum([m[i,s] for s in S]) == 1, f"OneSlotPerGame_{i}"
+
+# Constraint 2: Each slot is assigned to exactly one game
+for s in S:
+    prob += pulp.lpSum([m[i,s] for i in G]) == 1, f"OneGamePerSlot_{s}"
+    
+# Constraint 3 (m is bindary) is handled when m is defined above.
+```
+
+
+### 6.3 Solve the Problem
+
+We're ready to solve the problem and optimize our picks!
+
+```{python Solve the Problem and Save the Results, results='hide'}
+from pulp import LpStatus
+
+# Solve the MILP
+solver = pulp.PULP_CBC_CMD(msg=False) # Use branch-and-cut algorithm
+prob.solve(solver) # Solve
+
+# Check status of solution
+status = pulp.LpStatus[prob.status]
+print("Solve status:", status)
+
+# Retrieve the optimal assignment
+# Iterate over all (i,s) and check which m[i,s] == 1
+picks = []
+for (i, s) in m:
+    if m[i, s].varValue == 1:
+        picks.append({
+            "slot": s,
+            "game": i,
+            "weight": W[i-1] 
+        })
+
+# Convert list of dicts to pandas DataFrame
+pickframe = pd.DataFrame(picks)
+
+# Sort by Slot: 
+pickframe = pickframe.sort_values("slot").reset_index(drop=True)
+
+print("Games and Slots have been matched")
+```
+
+Returning to R, we can now join the matched slots and games (and weights) with the `compframe` from earlier to figure out what team we are picking, and what the expected value of picking it is!
+
+```{r Build Solution Table}
+
+# Import picks from Python
+pickframe <- tibble(py$pickframe)
+
+# Join by Game with "Compframe":
+conclusion <- compframe %>%
+  left_join(pickframe, by="game") %>%
+  rowwise() %>%
+  mutate(winner_pick = ifelse(x_star_away == 0 & x_star_home == 1, home, away)) %>%
+  mutate(winner_prob = ifelse(winner_pick == home, h_tprob, a_tprob)) %>%
+  select(slot, game, winner_pick, underdog, away, home,
+         winner_w = weight, winner_prob) %>%
+  mutate(points = ifelse(winner_pick==underdog, 2*slot, slot)) %>%
+  mutate(EV = points*winner_prob) %>%
+  arrange(desc(slot))
+
+```
+
+Our final picks for the week are:
+
+```{r Final Pick Table}
+
+knitr::kable(conclusion)
+```
+
